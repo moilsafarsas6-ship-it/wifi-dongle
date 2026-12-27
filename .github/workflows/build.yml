@@ -1,0 +1,91 @@
+# Put this file in your repository as:  .github/workflows/build.yml
+# It builds Microsoft's fake Wi-Fi adapter sample (user-mode version, 64-bit).
+name: build-fake-wifi
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 40
+    steps:
+      - name: Get Microsoft's sample
+        uses: actions/checkout@v7
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          submodules: true
+
+      - name: Find the build program
+        uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Get the Windows driver tools
+        run: nuget restore .\packages.config -PackagesDirectory .\packages\
+
+      - name: Build the driver
+        env:
+          CL: /wd4392   # skips a known error in Microsoft's own tool files
+        run: >
+          msbuild network\wlan\wificx\um\wificxsampleclientum.vcxproj
+          -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+          -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
+
+      - name: Pack and sign
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'wificxsampleclientum'
+          New-Item -ItemType Directory package | Out-Null
+
+          $built = Get-ChildItem network\wlan\wificx -Recurse -File |
+            Where-Object { $_.FullName -match '\\x64\\Release\\' }
+          $dll = $built | Where-Object { $_.Name -eq "$name.dll" } | Select-Object -First 1
+          $inf = $built | Where-Object { $_.Name -eq "$name.inf" } | Select-Object -First 1
+          if (-not $dll -or -not $inf) {
+            $built | ForEach-Object { $_.FullName }
+            throw 'The built files were not found'
+          }
+          Copy-Item $dll.FullName package
+
+          # Fix the installer file: the sample names the wrong DLL in one line
+          $text = Get-Content $inf.FullName -Raw
+          $text = $text -replace 'wificxtestclient\.dll', "$name.dll"
+          $date = (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
+          $text = $text -replace '(?m)^DriverVer[^\r\n]*', "DriverVer = $date,1.0.0.1"
+          $text = $text.Replace('$ARCH$', 'amd64')
+          Set-Content "package\$name.inf" $text -Encoding Unicode
+
+          $roots = "$PWD\packages", "${env:ProgramFiles(x86)}\Windows Kits\10"
+          function Find-Tool($exe, $arch) {
+            Get-ChildItem $roots -Recurse -Filter $exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\$arch\\" } | Select-Object -First 1
+          }
+
+          $inf2cat = Find-Tool 'Inf2Cat.exe' 'x86'
+          if (-not $inf2cat) { throw 'Inf2Cat.exe not found' }
+          & $inf2cat.FullName "/driver:$PWD\package" /os:10_x64 /uselocaltime
+          if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
+
+          # A test certificate made only for this build. Its private key is never saved.
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=PhoneWifiTest' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(3)
+          Export-Certificate -Cert $cert -FilePath package\PhoneWifiTest.cer | Out-Null
+
+          $signtool = Find-Tool 'signtool.exe' 'x64'
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "package\$name.cat"
+          if ($LASTEXITCODE -ne 0) { throw 'Signing failed' }
+
+          $devcon = Find-Tool 'devcon.exe' 'x64'
+          if ($devcon) { Copy-Item $devcon.FullName package }
+          Get-ChildItem package
+
+      - name: Save the result
+        uses: actions/upload-artifact@v7
+        with:
+          name: fake-wifi-driver
+          path: package
