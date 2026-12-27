@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: windows-2025-vs2026
+    runs-on: windows-2022
 
     steps:
       - name: Checkout Windows-driver-samples
@@ -20,24 +20,32 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      - name: Patch INF (UMDF 2.33.0 + DriverVer 1.0.0.3)
+      - name: Detect installed WDK UMDF version
         shell: pwsh
         run: |
-          $infPath = "samples\network\wlan\wificx\um\wificxsampleclientum.inf"
-          if (-not (Test-Path $infPath)) {
-            $infPath = (Get-ChildItem -Path "samples\network\wlan\wificx\um" -Filter "wificxsampleclientum.inf" -Recurse | Select-Object -First 1).FullName
-          }
-          Write-Host "Patching $infPath"
-          $content = Get-Content -Raw $infPath
-          $content = $content -replace 'DriverVer\s*=.*', 'DriverVer = 12/27/2026,1.0.0.3'
-          $content = $content -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.33.0'
-          Set-Content -Path $infPath -Value $content -Encoding Unicode
-          Select-String -Path $infPath -Pattern 'DriverVer|UmdfLibraryVersion|UmdfExtensions'
+          $umdfDir = "C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf"
+          Write-Host "=== Installed UMDF versions ==="
+          $versions = Get-ChildItem $umdfDir -Directory | Select-Object -ExpandProperty Name
+          $versions | ForEach-Object { Write-Host "  $_" }
 
-      - name: Build wificxsampleclientum (pinned to UMDF 2.33)
+          if ($versions -contains "2.33") {
+            "UMDF_MINOR=33" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "UMDF_VER=2.33.0" | Out-File -FilePath $env:GITHUB_ENV -Append
+          } else {
+            $latest = $versions | Where-Object { $_ -match '^2\.\d+$' } | Sort-Object { [version]$_ } -Descending | Select-Object -First 1
+            $minor = $latest.Split('.')[1]
+            "UMDF_MINOR=$minor" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "UMDF_VER=$latest.0" | Out-File -FilePath $env:GITHUB_ENV -Append
+          }
+
+          Write-Host "=== Installed WDK/SDK Kits ==="
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory | Select-Object -ExpandProperty Name
+
+      - name: Build wificxsampleclientum
         shell: cmd
         run: |
-          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=33 -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
+          echo Using UMDF_VERSION_MINOR=%UMDF_MINOR% (%UMDF_VER%)
+          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=%UMDF_MINOR% -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
 
       - name: Package and Sign (DLL + CAT)
         shell: pwsh
@@ -61,10 +69,10 @@ jobs:
           Copy-Item $dll.FullName "out\wificxsampleclientum.dll" -Force
           Copy-Item $inf.FullName "out\wificxsampleclientum.inf" -Force
 
-          # Ensure packaged INF definitely has DriverVer 1.0.0.3 and UmdfLibraryVersion 2.33.0
+          # Patch INF to match the exact UMDF version built
           $outInf = Get-Content -Raw "out\wificxsampleclientum.inf"
           $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/27/2026,1.0.0.3'
-          $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.33.0'
+          $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', "UmdfLibraryVersion = $env:UMDF_VER"
           Set-Content -Path "out\wificxsampleclientum.inf" -Value $outInf -Encoding Unicode
 
           # Find WDK tools
