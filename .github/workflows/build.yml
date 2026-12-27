@@ -51,11 +51,12 @@ jobs:
           }
           Copy-Item $dll.FullName package
 
-          # Fix the installer file: the sample names the wrong DLL in one line
+          # Fix the installer file: wrong DLL name + match UMDF 2.35.0 on Win11 24H2
           $text = Get-Content $inf.FullName -Raw
           $text = $text -replace 'wificxtestclient\.dll', "$name.dll"
+          $text = $text -replace '(?m)^UmdfLibraryVersion\s*=\s*[\d.]+', 'UmdfLibraryVersion = 2.35.0'
           $date = (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
-          $text = $text -replace '(?m)^DriverVer[^\r\n]*', "DriverVer = $date,1.0.0.1"
+          $text = $text -replace '(?m)^DriverVer[^\r\n]*', "DriverVer = $date,1.0.0.2"
           $text = $text.Replace('$ARCH$', 'amd64')
           Set-Content "package\$name.inf" $text -Encoding Unicode
 
@@ -65,11 +66,6 @@ jobs:
               Where-Object { $_.FullName -match "\\$arch\\" } | Select-Object -First 1
           }
 
-          $inf2cat = Find-Tool 'Inf2Cat.exe' 'x86'
-          if (-not $inf2cat) { throw 'Inf2Cat.exe not found' }
-          & $inf2cat.FullName "/driver:$PWD\package" /os:10_x64 /uselocaltime
-          if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
-
           # A test certificate made only for this build. Its private key is never saved.
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=PhoneWifiTest' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(3)
@@ -77,8 +73,16 @@ jobs:
 
           $signtool = Find-Tool 'signtool.exe' 'x64'
           if (-not $signtool) { throw 'signtool.exe not found' }
+          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "package\$name.dll"
+          if ($LASTEXITCODE -ne 0) { throw 'DLL signing failed' }
+
+          $inf2cat = Find-Tool 'Inf2Cat.exe' 'x86'
+          if (-not $inf2cat) { throw 'Inf2Cat.exe not found' }
+          & $inf2cat.FullName "/driver:$PWD\package" /os:10_x64 /uselocaltime
+          if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
+
           & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "package\$name.cat"
-          if ($LASTEXITCODE -ne 0) { throw 'Signing failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog signing failed' }
 
           $devcon = Find-Tool 'devcon.exe' 'x64'
           if ($devcon) { Copy-Item $devcon.FullName package }
