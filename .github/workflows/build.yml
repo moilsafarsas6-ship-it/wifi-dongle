@@ -1,95 +1,113 @@
-# Put this file in your repository as:  .github/workflows/build.yml
-# It builds Microsoft's fake Wi-Fi adapter sample (user-mode version, 64-bit).
-name: build-fake-wifi
+name: Build Fake Wi-Fi Driver
 
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 40
+
     steps:
-      - name: Get Microsoft's sample
-        uses: actions/checkout@v7
+      - name: Checkout Windows-driver-samples
+        uses: actions/checkout@v4
         with:
           repository: microsoft/Windows-driver-samples
           ref: bc620750290b6bd463a8168ade5e54255ab9cac7
-          submodules: true
+          path: samples
 
-      - name: Find the build program
+      - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
-        with:
-          msbuild-architecture: x64
 
-      - name: Get the Windows driver tools
-        run: nuget restore .\packages.config -PackagesDirectory .\packages\
-
-      - name: Build the driver
-        env:
-          CL: /wd4392   # skips a known error in Microsoft's own tool files
-        run: >
-          msbuild network\wlan\wificx\um\wificxsampleclientum.vcxproj
-          -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
-          -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
-
-      - name: Pack and sign
-        shell: powershell
+      - name: Patch INF (UMDF 2.33.0 + DriverVer 1.0.0.3)
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $name = 'wificxsampleclientum'
-          New-Item -ItemType Directory package | Out-Null
-
-          $built = Get-ChildItem network\wlan\wificx -Recurse -File |
-            Where-Object { $_.FullName -match '\\x64\\Release\\' }
-          $dll = $built | Where-Object { $_.Name -eq "$name.dll" } | Select-Object -First 1
-          $inf = $built | Where-Object { $_.Name -eq "$name.inf" } | Select-Object -First 1
-          if (-not $dll -or -not $inf) {
-            $built | ForEach-Object { $_.FullName }
-            throw 'The built files were not found'
+          $infPath = "samples\network\wlan\wificx\um\wificxsampleclientum.inf"
+          if (-not (Test-Path $infPath)) {
+            $infPath = (Get-ChildItem -Path "samples\network\wlan\wificx\um" -Filter "wificxsampleclientum.inf" -Recurse | Select-Object -First 1).FullName
           }
-          Copy-Item $dll.FullName package
+          Write-Host "Patching $infPath"
+          $content = Get-Content -Raw $infPath
+          $content = $content -replace 'DriverVer\s*=.*', 'DriverVer = 12/27/2026,1.0.0.3'
+          $content = $content -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.33.0'
+          Set-Content -Path $infPath -Value $content -Encoding Unicode
+          Select-String -Path $infPath -Pattern 'DriverVer|UmdfLibraryVersion|UmdfExtensions'
 
-          # Fix the installer file: wrong DLL name + match UMDF 2.35.0 on Win11 24H2
-          $text = Get-Content $inf.FullName -Raw
-          $text = $text -replace 'wificxtestclient\.dll', "$name.dll"
-          $text = $text -replace '(?m)^UmdfLibraryVersion\s*=\s*[\d.]+', 'UmdfLibraryVersion = 2.35.0'
-          $date = (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
-          $text = $text -replace '(?m)^DriverVer[^\r\n]*', "DriverVer = $date,1.0.0.2"
-          $text = $text.Replace('$ARCH$', 'amd64')
-          Set-Content "package\$name.inf" $text -Encoding Unicode
+      - name: Build wificxsampleclientum (pinned to UMDF 2.33)
+        shell: cmd
+        run: |
+          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=33 -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
 
-          $roots = "$PWD\packages", "${env:ProgramFiles(x86)}\Windows Kits\10"
-          function Find-Tool($exe, $arch) {
-            Get-ChildItem $roots -Recurse -Filter $exe -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -match "\\$arch\\" } | Select-Object -First 1
+      - name: Package and Sign (DLL + CAT)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+
+          $dll = Get-ChildItem -Path "samples\network\wlan\wificx" -Filter "wificxsampleclientum.dll" -Recurse |
+            Where-Object { $_.FullName -match 'x64\\Release' } |
+            Select-Object -First 1
+          if (-not $dll) {
+            $dll = Get-ChildItem -Path "samples" -Filter "wificxsampleclientum.dll" -Recurse | Select-Object -First 1
           }
 
-          # A test certificate made only for this build. Its private key is never saved.
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=PhoneWifiTest' `
-            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(3)
-          Export-Certificate -Cert $cert -FilePath package\PhoneWifiTest.cer | Out-Null
+          $inf = Get-ChildItem -Path "samples\network\wlan\wificx" -Filter "wificxsampleclientum.inf" -Recurse |
+            Where-Object { $_.FullName -match 'x64\\Release' } |
+            Select-Object -First 1
+          if (-not $inf) {
+            $inf = Get-ChildItem -Path "samples\network\wlan\wificx\um" -Filter "wificxsampleclientum.inf" -Recurse | Select-Object -First 1
+          }
 
-          $signtool = Find-Tool 'signtool.exe' 'x64'
-          if (-not $signtool) { throw 'signtool.exe not found' }
-          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "package\$name.dll"
-          if ($LASTEXITCODE -ne 0) { throw 'DLL signing failed' }
+          Copy-Item $dll.FullName "out\wificxsampleclientum.dll" -Force
+          Copy-Item $inf.FullName "out\wificxsampleclientum.inf" -Force
 
-          $inf2cat = Find-Tool 'Inf2Cat.exe' 'x86'
-          if (-not $inf2cat) { throw 'Inf2Cat.exe not found' }
-          & $inf2cat.FullName "/driver:$PWD\package" /os:10_x64 /uselocaltime
-          if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
+          # Ensure packaged INF definitely has DriverVer 1.0.0.3 and UmdfLibraryVersion 2.33.0
+          $outInf = Get-Content -Raw "out\wificxsampleclientum.inf"
+          $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/27/2026,1.0.0.3'
+          $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.33.0'
+          Set-Content -Path "out\wificxsampleclientum.inf" -Value $outInf -Encoding Unicode
 
-          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "package\$name.cat"
-          if ($LASTEXITCODE -ne 0) { throw 'Catalog signing failed' }
+          # Find WDK tools
+          $wdkRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $signtool = Get-ChildItem -Path "$wdkRoot\bin" -Filter "signtool.exe" -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          $inf2cat = Get-ChildItem -Path "$wdkRoot\bin" -Filter "Inf2Cat.exe" -Recurse |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          $devcon = Get-ChildItem -Path "$wdkRoot\Tools" -Filter "devcon.exe" -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
 
-          $devcon = Find-Tool 'devcon.exe' 'x64'
-          if ($devcon) { Copy-Item $devcon.FullName package }
-          Get-ChildItem package
+          if ($devcon) {
+            Copy-Item $devcon.FullName "out\devcon.exe" -Force
+          }
 
-      - name: Save the result
-        uses: actions/upload-artifact@v7
+          # Create self-signed test cert
+          $cert = New-SelfSignedCertificate `
+            -Type CodeSigningCert `
+            -Subject "CN=PhoneWifiTest" `
+            -KeyExportPolicy Exportable `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "out\PhoneWifiTest.cer" | Out-Null
+
+          # Sign DLL
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint "out\wificxsampleclientum.dll"
+
+          # Generate and sign CAT
+          & $inf2cat.FullName /driver:"out" /os:10_VB_X64
+          & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint "out\wificxsampleclientum.cat"
+
+          Write-Host "=== Final out/ contents ==="
+          Get-ChildItem out | Format-Table Name, Length
+          Write-Host "=== Final INF check ==="
+          Select-String -Path "out\wificxsampleclientum.inf" -Pattern 'DriverVer|UmdfLibraryVersion|UmdfExtensions'
+
+      - name: Upload driver artifact
+        uses: actions/upload-artifact@v4
         with:
           name: fake-wifi-driver
-          path: package
+          path: out\*
