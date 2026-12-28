@@ -78,10 +78,11 @@ jobs:
           Copy-Item $dll.FullName "out\wificxsampleclientum.dll" -Force
           Copy-Item $inf.FullName "out\wificxsampleclientum.inf" -Force
 
-          # Patch INF to match WDK 26100 / Windows 11 24H2 (UMDF 2.35.0)
+          # Fix DLL filename mismatch + match WDK 26100 / Windows 11 24H2 (UMDF 2.35.0)
           $outInf = Get-Content -Raw "out\wificxsampleclientum.inf"
-          $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/27/2026,1.0.0.3'
+          $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/28/2026,1.0.0.4'
           $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.35.0'
+          $outInf = $outInf -replace 'wificxtestclient\.dll', 'wificxsampleclientum.dll'
           Set-Content -Path "out\wificxsampleclientum.inf" -Value $outInf -Encoding Unicode
 
           # Find WDK tools
@@ -121,7 +122,7 @@ jobs:
           Write-Host "=== Final out/ contents ==="
           Get-ChildItem out | Format-Table Name, Length
           Write-Host "=== Final INF check ==="
-          Select-String -Path "out\wificxsampleclientum.inf" -Pattern 'DriverVer|UmdfLibraryVersion|UmdfExtensions'
+          Select-String -Path "out\wificxsampleclientum.inf" -Pattern 'DriverVer|UmdfLibraryVersion|UmdfExtensions|ServiceBinary|wificxsampleclientum\.dll|wificxtestclient\.dll'
 
       - name: Upload driver artifact
         uses: actions/upload-artifact@v4
