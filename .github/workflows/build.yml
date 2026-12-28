@@ -73,7 +73,7 @@ jobs:
           echo Using UMDF_VERSION_MINOR=%UMDF_MINOR% (%UMDF_VER%)
           echo Using WIL_INCLUDE=%WIL_INCLUDE%
           set "CL=/I%WIL_INCLUDE%"
-          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=%UMDF_MINOR% -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
+          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=%UMDF_MINOR% -p:UMDF_MINIMUM_VERSION_REQUIRED=%UMDF_MINOR% -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
 
       - name: Package and Sign (DLL + CAT)
         shell: pwsh
