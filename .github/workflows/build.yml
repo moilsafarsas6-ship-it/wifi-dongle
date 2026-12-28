@@ -20,6 +20,35 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore NuGet packages (WIL)
+        shell: pwsh
+        run: |
+          $configs = Get-ChildItem -Path "samples\network\wlan\wificx", "samples\network\netadaptercx\netvadapterlibrary" -Filter "packages.config" -Recurse -ErrorAction SilentlyContinue
+          foreach ($cfg in $configs) {
+            Write-Host "Restoring $($cfg.FullName)"
+            nuget restore $cfg.FullName
+          }
+          $slns = Get-ChildItem -Path "samples\network\wlan\wificx" -Filter "*.sln" -Recurse -ErrorAction SilentlyContinue
+          foreach ($sln in $slns) {
+            Write-Host "Restoring solution $($sln.FullName)"
+            nuget restore $sln.FullName
+          }
+          $wil = Get-ChildItem -Path "samples" -Filter "resource.h" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\wil\\resource\.h$' } |
+            Select-Object -First 1
+          if ($wil) {
+            Write-Host "Found WIL header: $($wil.FullName)"
+            $wilInc = Split-Path (Split-Path $wil.FullName -Parent) -Parent
+            "WIL_INCLUDE=$wilInc" | Out-File -FilePath $env:GITHUB_ENV -Append
+          } else {
+            Write-Host "WIL not found in packages.config — installing directly"
+            nuget install Microsoft.Windows.ImplementationLibrary -OutputDirectory "$PWD\wil_pkg" -ExcludeVersion
+            "WIL_INCLUDE=$PWD\wil_pkg\Microsoft.Windows.ImplementationLibrary\include" | Out-File -FilePath $env:GITHUB_ENV -Append
+          }
+
       - name: Detect installed WDK UMDF version
         shell: pwsh
         run: |
@@ -38,13 +67,12 @@ jobs:
             "UMDF_VER=$latest.0" | Out-File -FilePath $env:GITHUB_ENV -Append
           }
 
-          Write-Host "=== Installed WDK/SDK Kits ==="
-          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory | Select-Object -ExpandProperty Name
-
       - name: Build wificxsampleclientum
         shell: cmd
         run: |
           echo Using UMDF_VERSION_MINOR=%UMDF_MINOR% (%UMDF_VER%)
+          echo Using WIL_INCLUDE=%WIL_INCLUDE%
+          set "CL=/I%WIL_INCLUDE%"
           msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=%UMDF_MINOR% -p:SignMode=Off -p:InfVerif_AdditionalOptions="/samples"
 
       - name: Package and Sign (DLL + CAT)
