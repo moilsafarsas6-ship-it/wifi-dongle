@@ -49,12 +49,12 @@ jobs:
             "WIL_INCLUDE=$PWD\wil_pkg\Microsoft.Windows.ImplementationLibrary\include" | Out-File -FilePath $env:GITHUB_ENV -Append
           }
 
-      - name: Build wificxsampleclientum
+      - name: Build wificxsampleclientum (UMDF 2.33)
         shell: cmd
         run: |
           echo Using WIL_INCLUDE=%WIL_INCLUDE%
           set "CL=/I%WIL_INCLUDE% /DWIFI_VERSION_MAJOR=1 /DWIFI_VERSION_MINOR=2"
-          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:SignMode=Off -p:SkipPackageVerification=true
+          msbuild samples\network\wlan\wificx\um\wificxsampleclientum.vcxproj -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 -p:UMDF_VERSION_MINOR=33 -p:UMDF_MINIMUM_VERSION_REQUIRED=33 -p:SignMode=Off -p:SkipPackageVerification=true
 
       - name: Package and Sign (DLL + CAT)
         shell: pwsh
@@ -78,10 +78,10 @@ jobs:
           Copy-Item $dll.FullName "out\wificxsampleclientum.dll" -Force
           Copy-Item $inf.FullName "out\wificxsampleclientum.inf" -Force
 
-          # Fix DLL filename mismatch + match WDK 26100 / Windows 11 24H2 (UMDF 2.35.0)
+          # Fix DLL filename mismatch + bind INF to UMDF 2.33.0
           $outInf = Get-Content -Raw "out\wificxsampleclientum.inf"
-          $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/28/2026,1.0.0.4'
-          $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.35.0'
+          $outInf = $outInf -replace 'DriverVer\s*=.*', 'DriverVer = 12/28/2026,1.0.0.5'
+          $outInf = $outInf -replace 'UmdfLibraryVersion\s*=.*', 'UmdfLibraryVersion = 2.33.0'
           $outInf = $outInf -replace 'wificxtestclient\.dll', 'wificxsampleclientum.dll'
           Set-Content -Path "out\wificxsampleclientum.inf" -Value $outInf -Encoding Unicode
 
